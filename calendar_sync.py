@@ -12,6 +12,8 @@ import hashlib
 import json
 import subprocess
 
+import apps
+
 CAL_NAME = "Deadline'lar"
 
 _JXA = r"""
@@ -101,8 +103,9 @@ def sync(items, map_file, log, cal_name=CAL_NAME):
     if not upsert and not remove:
         return 0
     job = {"calName": cal_name, "upsert": upsert, "remove": [u for u in remove if u]}
-    out = subprocess.run(["osascript", "-l", "JavaScript", "-e", _JXA, json.dumps(job, ensure_ascii=False)],
-                         capture_output=True, text=True, timeout=600)
+    with apps.quietly(apps.CALENDAR):
+        out = subprocess.run(["osascript", "-l", "JavaScript", "-e", _JXA, json.dumps(job, ensure_ascii=False)],
+                             capture_output=True, text=True, timeout=600)
     if out.returncode != 0:
         log(f"Takvime yazılamadı: {out.stderr.strip()[:300]}")
         return 0

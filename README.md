@@ -152,6 +152,12 @@ Hocanın sonradan uzattığı/değiştirdiği tarihler otomatik güncellenir: ma
 okunur, en son duyurulan tarih geçerli olur, iptal edilenler listeden düşer. Her taramanın
 sonunda aynı işin tekrar eden kayıtları da ayıklanır.
 
+## Mail uygulaması açık mı kalmalı?
+
+Gerek yok. Mail açıksa 10 dakikada bir bakılır. Kapalıysa 3 saatte bir penceresiz, arka planda açılır,
+yeni mailler okunur ve tekrar kapatılır (Dock'ta simgesi kısa süre görünebilir). Beklemek istemezsen
+post-it'teki ⟳ hemen baktırır. Takvim'e yazarken de aynı şekilde çalışır.
+
 ## Gizlilik: verilerin nereye gidiyor?
 
 - **Program senin Mac'inde çalışır.** Mailleri okuma, tarihe göre süzme, post-it'i çizme, siteleri
@@ -194,6 +200,7 @@ sonunda aynı işin tekrar eden kayıtları da ayıklanır.
 `deadline_reminder.py` dosyasının başında:
 - `LOOKBACK_DAYS = 120` — kaç günlük mail taransın
 - `WINDOW_DAYS = 30` — kaç gün kalanlar gösterilsin
+- `MAIL_CLOSED_EVERY_H = 3` — Mail kapalıysa kaç saatte bir bakılsın
 - `MODEL` — kullanılan Claude modeli (Codex'te kendi ayarındaki model kullanılır)
 
 ## Kullanım hakkı

@@ -51,6 +51,7 @@ function run(argv) {
     if (out.filter(m => !m.skipped).length >= maxNew) break;
     const id = String(ids[i]);
     if (known.has(id)) continue;
+    if (!Mail.running()) break;   // kullanıcı Mail'i kapattı: soru sorup tekrar açma
     if (!senderAllowed(senders[i], allowed)) {   // gizli: içeriğe hiç dokunma
       out.push({ id: id, sender: senders[i] || '', date: dates[i] ? dates[i].toISOString() : '', skipped: true });
       continue;

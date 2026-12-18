@@ -511,7 +511,7 @@ class PostIt:
     # ---- veri -----------------------------------------------------------
     def refresh_mail(self, sites_now=False):
         self.footer.config(text="Mailler taranıyor…")
-        cmd = [sys.executable, str(BASE / "deadline_reminder.py")] + (["--sites-now"] if sites_now else [])
+        cmd = [sys.executable, str(BASE / "deadline_reminder.py"), "--mail-now"] + (["--sites-now"] if sites_now else [])
         subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=BASE)
 
     def hint(self, widget, text):

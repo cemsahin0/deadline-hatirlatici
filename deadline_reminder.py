@@ -15,10 +15,12 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import shutil
 
+import apps
 import calendar_sync
 import docs
 import sites
@@ -26,6 +28,7 @@ import sites
 # ---- Ayarlar ---------------------------------------------------------------
 LOOKBACK_DAYS = 120        # kaç günlük mailler taransın (~4 ay)
 WINDOW_DAYS = 30           # deadline'ı kaç gün içinde olanlar gösterilsin
+MAIL_CLOSED_EVERY_H = 3    # Mail kapalıysa kaç saatte bir gizlice açılıp bakılsın (açıksa her taramada)
 BATCH_SIZE = 25            # Claude'a tek seferde gönderilecek mail sayısı
 MODEL = "opus"            # Claude hesabındaki en güncel Opus modeli
 # ---------------------------------------------------------------------------
@@ -38,6 +41,7 @@ DATA = Path(os.environ.get("DEADLINE_DATA") or
 STATE_FILE = DATA / "state.json"
 OUT_FILE = DATA / "deadlines.json"
 LOCK_FILE = DATA / ".lock"
+MAIL_OPENED_FILE = DATA / ".mail_opened"   # Mail'i en son ne zaman biz açtık (dosyanın tarihi)
 FETCH_JS = BASE / "fetch_mail.js"
 SITES_FILE = DATA / "sites.txt"   # takip edilen ders siteleri (her satıra bir link)
 SETTINGS_FILE = DATA / "settings.json"   # {"allowed_senders": ["@okul.edu", ...]}; boş = hepsi
@@ -242,6 +246,16 @@ def sender_allowed(sender, patterns):
         if (p.startswith("@") and (addr.endswith(p) or addr.endswith("." + p[1:]))) or addr == p:
             return True
     return False
+
+
+def mail_due(force=False):
+    """Mail açıksa her zaman bakılır; kapalıysa en fazla MAIL_CLOSED_EVERY_H saatte bir gizli açılır."""
+    if force or apps.is_running(apps.MAIL):
+        return True
+    try:
+        return time.time() - MAIL_OPENED_FILE.stat().st_mtime >= MAIL_CLOSED_EVERY_H * 3600
+    except OSError:
+        return True
 
 
 def fetch_new_mails(known_ids, limit):
@@ -452,10 +466,49 @@ def sync_calendar(state):
         log(f"Takvime yazılamadı: {e}")
 
 
+def scan_mails(state):
+    """Yeni mailleri parça parça okuyup işle. Yeni deadline bulunduysa True."""
+    found_any = False
+    while apps.is_running(apps.MAIL):   # kullanıcı tarama sırasında Mail'i kapatırsa tekrar açma
+        res = fetch_new_mails(state["processed"].keys(), BATCH_SIZE)
+        mails = [m for m in res["messages"] if not m.get("skipped")]
+        skipped = [m for m in res["messages"] if m.get("skipped")]
+        if not res["messages"]:
+            break
+        for m in skipped:  # gizli tutulan mail: Claude'a gönderilmez, sadece "bakıldı" diye işaretlenir
+            state["processed"][m["id"]] = {"sender": m["sender"], "date": m["date"], "skipped": True,
+                                           "deadlines": []}
+        if skipped:
+            log(f"{len(skipped)} mail izinli gönderici listesinde olmadığı için gönderilmedi")
+        if not mails:
+            save_state(state)
+            continue
+        done = sum(1 for _ in state["processed"])
+        log(f"{len(mails)} yeni mail işleniyor (aralıkta toplam {res['total_in_range']}, işlenmiş {done})")
+        found = extract_deadlines(mails, state)
+        by_mail = {}
+        for d in found:
+            by_mail.setdefault(d["mail_id"], []).append(
+                {k: d[k] for k in ("title", "deadline_date", "deadline_time", "source", "status")})
+        for m in mails:
+            state["processed"][m["id"]] = {
+                "subject": m["subject"], "sender": m["sender"], "date": m["date"],
+                "deadlines": by_mail.get(m["id"], []),
+            }
+        save_state(state)
+        write_output(state)  # post-it ilk taramada da kademeli dolsun
+        if found:
+            found_any = True
+            for d in found:
+                log(f"  + {d['deadline_date']} {d['title']}")
+    return found_any
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--rebuild", action="store_true", help="Mail okumadan sadece listeyi yenile")
     ap.add_argument("--sites-now", action="store_true", help="Ders sitelerini beklemeden kontrol et")
+    ap.add_argument("--mail-now", action="store_true", help="Mail kapalı olsa da şimdi (gizlice) bak")
     ap.add_argument("--add-file", nargs="+", metavar="DOSYA", help="PDF/Word dosyalarını oku ve ekle")
     ap.add_argument("--remove-file", nargs="+", metavar="DOSYA", help="Eklenen dosyaları listeden çıkar")
     args = ap.parse_args()
@@ -501,38 +554,11 @@ def main():
     chosen = mail_choice_made()
     if not chosen:
         log("Hangi maillerin okunacağı henüz seçilmedi; mailler taranmıyor (post-it soruyor).")
-    while chosen:
-        res = fetch_new_mails(state["processed"].keys(), BATCH_SIZE)
-        mails = [m for m in res["messages"] if not m.get("skipped")]
-        skipped = [m for m in res["messages"] if m.get("skipped")]
-        if not res["messages"]:
-            break
-        for m in skipped:  # gizli tutulan mail: Claude'a gönderilmez, sadece "bakıldı" diye işaretlenir
-            state["processed"][m["id"]] = {"sender": m["sender"], "date": m["date"], "skipped": True,
-                                           "deadlines": []}
-        if skipped:
-            log(f"{len(skipped)} mail izinli gönderici listesinde olmadığı için gönderilmedi")
-        if not mails:
-            save_state(state)
-            continue
-        done = sum(1 for _ in state["processed"])
-        log(f"{len(mails)} yeni mail işleniyor (aralıkta toplam {res['total_in_range']}, işlenmiş {done})")
-        found = extract_deadlines(mails, state)
-        by_mail = {}
-        for d in found:
-            by_mail.setdefault(d["mail_id"], []).append(
-                {k: d[k] for k in ("title", "deadline_date", "deadline_time", "source", "status")})
-        for m in mails:
-            state["processed"][m["id"]] = {
-                "subject": m["subject"], "sender": m["sender"], "date": m["date"],
-                "deadlines": by_mail.get(m["id"], []),
-            }
-        save_state(state)
-        write_output(state)  # post-it ilk taramada da kademeli dolsun
-        if found:
-            found_any = True
-            for d in found:
-                log(f"  + {d['deadline_date']} {d['title']}")
+    if chosen and mail_due(args.mail_now):
+        if not apps.is_running(apps.MAIL):
+            MAIL_OPENED_FILE.touch()
+        with apps.quietly(apps.MAIL, settle=40):   # yeni açıldıysa yeni mailleri indirmesini bekle
+            found_any = scan_mails(state)
 
     try:
         if sites.check_sites(state, SITES_FILE, extract_deadlines, log, force=args.sites_now):
