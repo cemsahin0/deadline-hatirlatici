@@ -9,6 +9,7 @@ Kullanım:
   .venv/bin/python deadline_reminder.py --rebuild  # sadece deadlines.json'u yeniden üret
 """
 import argparse
+import atexit
 import datetime as dt
 import fcntl
 import json
@@ -41,6 +42,7 @@ DATA = Path(os.environ.get("DEADLINE_DATA") or
 STATE_FILE = DATA / "state.json"
 OUT_FILE = DATA / "deadlines.json"
 LOCK_FILE = DATA / ".lock"
+SCAN_FILE = DATA / ".scanning"   # tarama sürerken içinde süreç numarası durur (post-it okur)
 MAIL_OPENED_FILE = DATA / ".mail_opened"   # Mail'i en son ne zaman biz açtık (dosyanın tarihi)
 FETCH_JS = BASE / "fetch_mail.js"
 SITES_FILE = DATA / "sites.txt"   # takip edilen ders siteleri (her satıra bir link)
@@ -523,6 +525,8 @@ def main():
         except BlockingIOError:
             log("Başka bir tarama zaten çalışıyor, çıkılıyor.")
             return
+    SCAN_FILE.write_text(str(os.getpid()))
+    atexit.register(lambda: SCAN_FILE.unlink(missing_ok=True))
 
     state = load_state()
     if args.add_file:

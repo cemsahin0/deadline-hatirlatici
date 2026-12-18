@@ -510,16 +510,110 @@ class PostIt:
 
     # ---- veri -----------------------------------------------------------
     def refresh_mail(self, sites_now=False):
-        self.footer.config(text="Mailler taranıyor…")
+        if self.scanning():
+            self.flash("Zaten taranıyor, bitince liste kendiliğinden yenilenecek")
+            return
+        self.scan_started = True   # süreç kendini kaydedene kadar da "taranıyor" görünsün
+        self.watch_scan()
         cmd = [sys.executable, str(BASE / "deadline_reminder.py"), "--mail-now"] + (["--sites-now"] if sites_now else [])
         subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=BASE)
 
     def hint(self, widget, text):
         """Butonun üstüne gelince ne işe yaradığını alt satırda göster."""
-        widget.bind("<Enter>", lambda e: (setattr(self, "_footer_saved", self.footer.cget("text")),
-                                          self.footer.config(text=text)), add="+")
-        widget.bind("<Leave>", lambda e: self.footer.config(text=getattr(self, "_footer_saved", "")),
-                    add="+")
+        def enter(e):
+            self.hovering = True
+            self.footer.config(text=text, fg=MUTED)
+        def leave(e):
+            self.hovering = False
+            self.show_footer()
+        widget.bind("<Enter>", enter, add="+")
+        widget.bind("<Leave>", leave, add="+")
+
+    # ---- alt satır ve tarama durumu --------------------------------------
+    SPIN = "◐◓◑◒"
+
+    def show_footer(self):
+        """Alt satırı güncel duruma göre yaz: tarama sürüyorsa canlı durum, değilse son tarama bilgisi."""
+        if getattr(self, "hovering", False):
+            return
+        if self.scanning() or getattr(self, "scan_started", False):
+            self.spin_i = (getattr(self, "spin_i", 0) + 1) % 4
+            self.footer.config(text=f"{self.SPIN[self.spin_i]} {self.scan_step()}", fg=INK)
+            return
+        warn = self.scan_problem()
+        if warn:
+            self.footer.config(text=warn, fg=RED)
+        else:
+            self.footer.config(text=getattr(self, "base_footer", ""), fg=MUTED)
+
+    def flash(self, text, ms=4000):
+        """Kısa bir bilgi göster, sonra alt satır normale dönsün."""
+        self.footer.config(text=text, fg=INK)
+        self.root.after(ms, self.show_footer)
+
+    @staticmethod
+    def scanning():
+        try:
+            pid = int((DATA / ".scanning").read_text())
+            os.kill(pid, 0)
+            return True
+        except (OSError, ValueError):
+            return False
+
+    @staticmethod
+    def last_log_line():
+        try:
+            with open(DATA / "reminder.log", "rb") as f:
+                f.seek(0, 2)
+                f.seek(max(0, f.tell() - 4000))
+                lines = f.read().decode("utf-8", "ignore").strip().splitlines()
+            return lines[-1] if lines else ""
+        except OSError:
+            return ""
+
+    def scan_step(self):
+        line = self.last_log_line()
+        if "+ 20" in line or "yeni mail işleniyor" in line:
+            return "Taranıyor · yeni mailler okunuyor…"
+        if "Ders sitesi" in line:
+            return "Taranıyor · ders siteleri kontrol ediliyor…"
+        if "Tekrarlar" in line:
+            return "Taranıyor · liste düzenleniyor…"
+        if "Takvim" in line:
+            return "Taranıyor · takvime yazılıyor…"
+        return "Taranıyor · Mail kontrol ediliyor…"
+
+    def scan_problem(self):
+        line = self.last_log_line()
+        if "Codex girişi yok" in line:
+            return "⚠️ Tarama yapılamadı: Codex girişi yok (Terminal: codex login)"
+        if "girişi yok" in line:
+            return "⚠️ Tarama yapılamadı: Claude girişi yok (Terminal: claude auth login)"
+        if "Mail okunamadı" in line:
+            return "⚠️ Mail okunamadı (Sistem Ayarları → Gizlilik → Otomasyon → Mail)"
+        return ""
+
+    def watch_scan(self):
+        """Tarama sürerken alt satırı canlı tut; bitince listeyi yenile."""
+        if getattr(self, "_watching", False):
+            return
+        self._watching = True
+        self._watch_t0 = dt.datetime.now()
+
+        def step():
+            running = self.scanning()
+            if running:
+                self.scan_started = False   # süreç kaydını yaptı, artık dosyaya bakılır
+            elif self.scan_started and (dt.datetime.now() - self._watch_t0).seconds > 8:
+                self.scan_started = False   # süreç hiç başlamadı / hemen bitti
+            if running or self.scan_started:
+                self.show_footer()
+                self.root.after(500, step)
+            else:
+                self._watching = False
+                self.render(force=True)
+                self.show_footer()
+        step()
 
     @staticmethod
     def osa(*lines, args=()):
@@ -822,6 +916,8 @@ class PostIt:
 
     def tick(self):
         try:
+            if self.scanning():
+                self.watch_scan()
             self.render()
         finally:  # bir hata olsa bile yenileme döngüsü durmasın
             self.root.after(REFRESH_MS, self.tick)
@@ -830,6 +926,8 @@ class PostIt:
         """Sık sık masaüstü katmanına geri koy; başka bir şey üste çıkarırsa en geç 2 sn'de düzelir."""
         try:
             pin_to_desktop()
+            if not getattr(self, "_watching", False) and self.scanning():
+                self.watch_scan()   # arka planda kendiliğinden başlayan tarama da görünsün
         finally:
             self.root.after(PIN_MS, self.keep_pinned)
 
@@ -859,7 +957,8 @@ class PostIt:
                 self.empty("Claude girişi yapılmamış.\nTerminalde: claude auth login")
             else:
                 self.empty("İlk tarama sürüyor…\nBirkaç dakika içinde burada görünecek.")
-            self.footer.config(text="sağ tık: menü")
+            self.base_footer = "sağ tık: menü"
+            self.show_footer()
             self.fit_list()
             return
 
@@ -894,7 +993,8 @@ class PostIt:
         self.update_title()
 
         upd = data.get("updated", "")[11:16] or "—"
-        self.footer.config(text=f"Son tarama {upd}  ·  çift tık: kaynağı aç  ·  sağ tık: menü")
+        self.base_footer = f"Son tarama {upd}  ·  çift tık: kaynağı aç  ·  sağ tık: menü"
+        self.show_footer()
         self.fit_list()
 
     def empty(self, text):
